@@ -1,0 +1,169 @@
+{
+  "app": {
+    "name": "Scout",
+    "version": "1.0.0",
+    "purpose": "Find, enrich and score new clients for an AI automation agency, in any country, with a proof link for every score point.",
+    "user_inputs": {
+      "offer": "What the agency sells, e.g. 'WhatsApp booking assistant for clinics'",
+      "industries": ["Dental clinics"],
+      "locations": [{ "country": "AE", "city": "Dubai" }],
+      "min_deal_size": { "amount": 1500, "currency": "USD" },
+      "alert_channels": ["telegram", "email", "whatsapp"]
+    },
+    "never": [
+      "Send any message to a lead",
+      "Bid on Freelancer.com or post/reply on Reddit",
+      "Log in to a site as the user or scrape behind a login",
+      "Score a point without an evidence row"
+    ]
+  },
+  "tools": {
+    "serpapi": { "env": ["SERPAPI_API_KEY"], "unit": "search", "file": "src/lib/tools/serpapi.ts", "functions": ["mapsSearch", "googleSearch", "mapsReviews", "account"] },
+    "firecrawl": { "env": ["FIRECRAWL_API_KEY"], "unit": "page", "file": "src/lib/tools/firecrawl.ts", "functions": ["scrape", "map", "creditUsage"] },
+    "claude": { "env": ["ANTHROPIC_API_KEY", "CLAUDE_MODEL"], "unit": "usd", "file": "src/lib/tools/claude.ts", "functions": ["parse"], "default_model": "claude-opus-5-5" },
+    "supabase": { "env": ["NEXT_PUBLIC_SUPABASE_URL", "NEXT_PUBLIC_SUPABASE_PUBLISHABLE_KEY", "SUPABASE_SECRET_KEY"], "unit": "none", "file": "src/lib/supabase/*.ts" },
+    "freelancer": { "env": ["FREELANCER_OAUTH_TOKEN"], "unit": "request", "file": "src/lib/tools/freelancer.ts", "functions": ["searchActiveProjects"] },
+    "hunter": { "env": ["HUNTER_API_KEY"], "unit": "search", "file": "src/lib/tools/hunter.ts", "functions": ["domainSearch", "emailFinder", "account"] },
+    "zerobounce": { "env": ["ZEROBOUNCE_API_KEY"], "unit": "credit", "file": "src/lib/tools/zerobounce.ts", "functions": ["validate", "getCredits"] },
+    "pagespeed": { "env": ["PAGESPEED_API_KEY"], "unit": "request", "file": "src/lib/tools/pagespeed.ts", "functions": ["runMobile"] },
+    "telegram": { "env": ["TELEGRAM_BOT_TOKEN", "TELEGRAM_CHAT_ID"], "unit": "message", "file": "src/lib/tools/telegram.ts", "functions": ["sendMessage"] },
+    "resend": { "env": ["RESEND_API_KEY", "RESEND_FROM_EMAIL", "OWNER_EMAIL"], "unit": "email", "file": "src/lib/tools/resend.ts", "functions": ["sendEmail"] },
+    "twilio_whatsapp": { "env": ["TWILIO_ACCOUNT_SID", "TWILIO_AUTH_TOKEN", "TWILIO_WHATSAPP_FROM", "OWNER_WHATSAPP_TO"], "unit": "message", "file": "src/lib/tools/twilio.ts", "functions": ["sendWhatsApp"] }
+  },
+  "orchestrator": {
+    "file": "src/agents/orchestrator.ts",
+    "trigger": ["POST /api/missions/[id]/run", "cron /api/cron/tick every 5 minutes"],
+    "loop": [
+      "Pick up to N queued steps from run_steps (status=queued, ordered by priority, created_at)",
+      "Lock each step (status=running, locked_at=now)",
+      "Check mission budget for the step's tool; if exhausted set run status=budget_exhausted and stop",
+      "Call the agent function for the step; it must finish in under 60 seconds",
+      "Save outputs, mark step done, enqueue the next steps",
+      "On retryable error: attempts+1, back off; after 3 attempts mark step failed and continue",
+      "When no queued steps remain for a run: status=done, send alerts"
+    ],
+    "step_order": ["prospect.search", "prospect.qualify", "enrich.contacts", "enrich.verify", "assess.collect", "assess.score", "notify"],
+    "concurrency": { "steps_per_tick": 10, "per_tool_parallel": { "pagespeed": 2, "firecrawl": 3, "serpapi": 2 } }
+  },
+  "agents": [
+    {
+      "id": "demand_watch",
+      "name": "Demand Watch",
+      "goal": "Find people asking right now for an automation, chatbot or AI agent to be built.",
+      "trigger": "cron /api/cron/demand-watch every 30 minutes; also on demand from the Demand page",
+      "inputs": ["offer", "mission.demandWatch.freelancerQueries", "mission.demandWatch.redditQueries", "last_sweep_at"],
+      "tools": ["freelancer", "serpapi", "firecrawl", "claude", "telegram"],
+      "steps": [
+        "Search Freelancer.com active projects for each query; keep projects newer than last_sweep_at",
+        "Search Google via SerpAPI for Reddit threads (site:reddit.com + buying phrases, past week)",
+        "Read each new Reddit thread with Firecrawl (main content only)",
+        "Claude (effort low) classifies each post: is_buyer_request, what_they_want, budget_mentioned, urgency, matches_offer (0-1), reason",
+        "Save posts with matches_offer >= 0.6 to demand_posts with the post URL as proof",
+        "Send a Telegram alert for posts with matches_offer >= 0.8"
+      ],
+      "outputs": ["demand_posts", "evidence", "notifications"],
+      "budget_per_sweep": { "serpapi": 5, "firecrawl": 15, "claude_usd": 0.5 },
+      "stop_when": "All queries searched or budget used",
+      "guardrails": ["Never reply, bid or message the poster", "Dedupe by (source, external_id)"]
+    },
+    {
+      "id": "prospect",
+      "name": "Prospect",
+      "goal": "Find real businesses that match the ideal client, e.g. dental clinics in Dubai.",
+      "trigger": "Mission run",
+      "inputs": ["mission.industry", "mission.locations", "mission.prospect.mapsQueries", "mission.prospect.maxPlacesPerQuery"],
+      "tools": ["serpapi", "firecrawl", "claude"],
+      "steps": [
+        "prospect.search: for each query x location, call SerpAPI google_maps page by page (20 per page) until maxPlacesPerQuery",
+        "Upsert businesses by (owner_id, place_id); fall back to domain",
+        "prospect.qualify: drop places whose type is in excludeTypes or that are permanently closed",
+        "If the business has a website, Firecrawl /map then scrape home page (markdown + rawHtml)",
+        "Claude (effort medium) checks industry match and extracts services, locations count, booking method; returns claims with source URLs"
+      ],
+      "outputs": ["businesses", "business_pages", "evidence"],
+      "stop_when": "maxPlacesPerQuery reached for every query x location, or budget used",
+      "guardrails": ["Never invent a business; every row comes from a SerpAPI result", "Keep the Google Maps link"]
+    },
+    {
+      "id": "enrich",
+      "name": "Enrich",
+      "goal": "Find the owner or manager of each business and a verified work email.",
+      "trigger": "After prospect.qualify for each business with a website",
+      "inputs": ["business.domain", "business_pages"],
+      "tools": ["firecrawl", "claude", "hunter", "zerobounce"],
+      "steps": [
+        "Scrape about/team and contact pages (max 3 more pages) with Firecrawl",
+        "Claude (effort medium) extracts people: name, role, is_decision_maker, source_url (must be one of the scraped URLs)",
+        "Hunter domain-search; match people by name; prefer personal emails of decision makers",
+        "If a decision maker has no email, Hunter email-finder (score >= 80)",
+        "Skip suppressed emails (suppression_list) and emails Hunter marks invalid",
+        "ZeroBounce validate the best 1-2 emails per business",
+        "Save contacts with email_status, is_generic, source_url"
+      ],
+      "outputs": ["contacts", "email_checks", "evidence"],
+      "stop_when": "One valid decision-maker email found, or all candidates checked, or budget used",
+      "guardrails": ["Only public work contact data", "invalid/spamtrap/abuse/do_not_mail emails are not stored"]
+    },
+    {
+      "id": "assess",
+      "name": "Assess",
+      "goal": "Score each lead 0-100 on Fit, Need, Can pay and Reachable (25 each) with a proof link for every point.",
+      "trigger": "After enrich finishes for a business (or for each demand post)",
+      "inputs": ["business", "business_pages", "contacts", "mission.signals"],
+      "tools": ["pagespeed", "serpapi", "firecrawl", "claude"],
+      "steps": [
+        "assess.collect: PageSpeed mobile score; SerpAPI google_maps_reviews (first page) for review text; detect chat widget and online booking from home page HTML",
+        "Evaluate each signal in mission.signals with a pure function in src/lib/scoring; each true signal creates an evidence row (source_url, snippet, captured_at)",
+        "Claude (effort medium) writes a 2-3 sentence summary and one suggested opening line, citing only evidence URLs",
+        "Compute totals; tier A >= 75, B 55-74, C < 55",
+        "Save assessment; queue notify for tier A"
+      ],
+      "outputs": ["assessments", "evidence"],
+      "guardrails": ["A signal with no evidence scores 0", "Claude never sets points; code does"]
+    }
+  ],
+  "scoring": {
+    "max_per_check": 25,
+    "checks": {
+      "fit": [
+        { "id": "industry_match", "points": 10, "proof": "Google Maps listing or website page showing the category" },
+        { "id": "location_match", "points": 5, "proof": "Google Maps listing address" },
+        { "id": "size_reviews_50", "points": 5, "proof": "Google Maps listing (review count)" },
+        { "id": "has_website", "points": 5, "proof": "Website home page URL" }
+      ],
+      "need": [
+        { "id": "no_chat_widget", "points": 8, "proof": "Home page URL scanned" },
+        { "id": "no_online_booking", "points": 6, "proof": "Contact/booking page URL" },
+        { "id": "pagespeed_mobile_below_50", "points": 6, "proof": "pagespeed.web.dev analysis URL" },
+        { "id": "reviews_mention_phone_or_wait", "points": 5, "proof": "Google review link + quote" }
+      ],
+      "can_pay": [
+        { "id": "reviews_100_plus", "points": 8, "proof": "Google Maps listing" },
+        { "id": "premium_services_listed", "points": 7, "proof": "Services/pricing page URL" },
+        { "id": "multiple_locations", "points": 5, "proof": "Locations page or several Maps listings" },
+        { "id": "hiring_page", "points": 5, "proof": "Careers page URL" }
+      ],
+      "reachable": [
+        { "id": "valid_decision_maker_email", "points": 15, "proof": "Hunter source URI; ZeroBounce status valid (catch-all = 7)" },
+        { "id": "phone_e164", "points": 5, "proof": "Google Maps listing or contact page" },
+        { "id": "contact_page", "points": 5, "proof": "Contact page URL" }
+      ]
+    },
+    "demand_post_overrides": {
+      "need": "explicit_request = 25 points, proof = post URL",
+      "can_pay": "budget_max >= min_deal_size = 15, any stated budget = 8, proof = post URL",
+      "reachable": "reply through the platform = 10, proof = post URL"
+    },
+    "tiers": { "A": 75, "B": 55 }
+  },
+  "notifications": {
+    "telegram": "Hot demand post (match >= 0.8) and A-tier lead, as they happen",
+    "resend": "Daily digest at 08:00 owner time: new A/B leads, demand posts, spend",
+    "twilio_whatsapp": "A-tier lead only, max 5 per day"
+  },
+  "data_model": [
+    "profiles", "offers", "missions", "runs", "run_steps", "businesses", "business_pages",
+    "contacts", "email_checks", "demand_posts", "assessments", "evidence", "api_usage",
+    "notifications", "suppression_list"
+  ]
+}

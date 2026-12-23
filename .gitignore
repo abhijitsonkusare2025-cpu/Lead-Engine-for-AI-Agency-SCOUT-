@@ -39,3 +39,13 @@ yarn-error.log*
 # typescript
 *.tsbuildinfo
 next-env.d.ts
+
+# --- Scout additions (append to .gitignore) ---
+.env
+.env.*
+!.env.example
+.scout-cache/
+.claude/settings.local.json
+playwright-report/
+test-results/
+*.pem
