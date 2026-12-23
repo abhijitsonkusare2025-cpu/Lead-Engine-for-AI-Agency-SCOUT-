@@ -123,7 +123,9 @@ Re-run `/test-apis` when a rule looks wrong, and update `docs/api-tests.md` firs
   then the thread is read with Firecrawl. Save the thread permalink as proof. Never post or reply.
 - **Freelancer.com.** `time_submitted` is Unix seconds. Budget is in the project's own
   currency: save `budget_min`, `budget_max`, `currency_code`; do not convert. Link is
-  `https://www.freelancer.com/projects/{seo_url}`. Only keep active projects.
+  `https://www.freelancer.com/projects/{seo_url}`. Only keep active, open, public projects.
+  Save `type`: for `hourly` projects the budget is an hourly rate, so never compare it with the
+  minimum deal size as a project total. Search works without `FREELANCER_OAUTH_TOKEN` (optional).
 - **Firecrawl.** Use `onlyMainContent: true` and markdown output. At most 4 pages per
   business (home, about/team, contact, services), picked from the site map. Save page URLs
   as proof; do not save full page text longer than 20 KB.

@@ -17,8 +17,8 @@ and fake examples only.
 | SerpAPI | Prospect, Demand Watch, Assess | `account.json` | 1 Maps search + 1 Google search (2 searches) | not yet tested | |
 | Firecrawl | Prospect, Enrich, Assess, Demand Watch | `team/credit-usage` | scrape example.com (1 credit) | not yet tested | |
 | Claude API | all agents | `GET /v1/models` | 1 short message (a few tokens) | not yet tested | |
-| Supabase | everything | `auth/v1/health`, `rest/v1/` | none | not yet tested | |
-| Freelancer.com | Demand Watch | active projects search | same (free) | not yet tested | |
+| Supabase | everything | `auth/v1/health`, `rest/v1/` | none | tested 2026-12-23 (free) | n/a |
+| Freelancer.com | Demand Watch | active projects search | same (free) | tested 2026-12-23 (free, no token) | n/a |
 | Hunter | Enrich | `account` | 1 domain search (1 search) | not yet tested | |
 | ZeroBounce | Enrich | `getcredits` | validate sandbox address (0 credits expected) | not yet tested | |
 | PageSpeed | Assess | runPagespeed example.com | same (free, quota per day) | not yet tested | |
@@ -88,27 +88,51 @@ Status: not yet tested
 
 ## Supabase
 
-Status: not yet tested
+Status: tested 2026-12-23 (free checks)
 
 - **Checks** `GET <url>/auth/v1/health` with the publishable key; `GET <url>/rest/v1/` with the secret key.
+- **Your result** 2026-12-23: auth health 200 in 1.4 s, body `{ version, name: "GoTrue", description }`
+  (GoTrue v2.200.0). REST with the secret key 200 in 1.5 s, OpenAPI 2.0 document. No tables
+  yet; the only path besides `/` is `/rpc/rls_auto_enable`, a function Supabase created in
+  the project (not ours). Leave it alone; our migrations still enable RLS explicitly.
 - **Rules learned**
   - Browser and server-with-session clients use the publishable key; RLS protects data.
   - The secret key bypasses RLS: only in `src/lib/supabase/admin.ts`, used by cron and agents.
 
 ## Freelancer.com
 
-Status: not yet tested
+Status: tested 2026-12-23 (free, without a token)
 
 - **Endpoint** `GET https://www.freelancer.com/api/projects/0.1/projects/active/?query=<q>&limit=<n>&full_description=true&job_details=true`
   Header `freelancer-oauth-v1: <token>` (search may work without it; the token raises limits).
 - **Fields** `status`, `result.projects[]`: `id`, `title`, `preview_description`, `description`,
   `seo_url`, `time_submitted` (Unix seconds), `budget.minimum`, `budget.maximum`,
   `currency.code`, `type` (fixed/hourly), `bid_stats.bid_count`, `jobs[].name`.
-- **Your result** _(…)_
+- **Your result** 2026-12-23: 200 in 0.3 s **without** `FREELANCER_OAUTH_TOKEN`, so a token is
+  optional for search. `query=chatbot automation&limit=5` returned 5 of `total_count` 132.
+  `status: "success"`; `result` has `projects`, `users` (null unless asked for),
+  `selected_bids`, `total_count`. Each project has ~90 fields; the ones listed above were all
+  present. Also seen:
+  - `status: "active"`, `frontend_project_status: "open"`, `deleted` and `nonpublic` booleans.
+  - `time_submitted` is a number (Unix seconds), as expected.
+  - `budget` = `{ minimum, maximum, name, project_type, currency_id }`; name/project_type/currency_id were null.
+  - `currency` = `{ id, code, sign, name, exchange_rate, country, ... }`. All 5 results were in
+    INR (the posters' currency), not USD.
+  - `type` was `fixed` for 4 and `hourly` for 1. For hourly projects `budget` is the **hourly
+    rate**, and `hourly_project_info` = `{ commitment: { hours, interval }, duration_enum }`.
+  - `seo_url` looks like `<category>/<slug>`.
+  - `preview_description` is cut to 100 characters; `description` (1–10 KB) needs `full_description=true`.
+  - `jobs[]` items have `id, name, category, seo_url, ...`; `bid_stats` has `bid_count, bid_avg, ...`.
 - **Rules learned**
+  - Search works without a token; keep the token optional in `env.ts` (it only raises limits).
   - Link = `https://www.freelancer.com/projects/<seo_url>`.
   - Keep currency as given; never convert.
   - Skip projects older than the sweep window; dedupe by `id`.
+  - Save `type`. For `hourly` projects the budget is per hour: do not compare it with the
+    minimum deal size as if it were a project total (Can-pay uses the "any stated budget" points).
+  - Keyword search is loose: results match words in long descriptions, so Claude's
+    `matches_offer` classification is what filters them, not the query.
+  - Skip `deleted` or `nonpublic` projects and any whose `frontend_project_status` is not `open`.
 
 ## Hunter
 
@@ -192,4 +216,4 @@ Status: not yet tested
 
 | Date | Mode | Tools | Result | Notes |
 |------|------|-------|--------|-------|
-| | | | | |
+| 2026-12-23 | free | all | 3 OK, 0 FAIL, 9 SKIP | Only Supabase keys set; Freelancer ran without a token. Other tools skipped: keys missing. |
