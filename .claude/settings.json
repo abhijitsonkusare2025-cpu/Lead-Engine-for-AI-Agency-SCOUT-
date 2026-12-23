@@ -36,7 +36,14 @@
       "Bash(npm uninstall:*)",
       "Bash(bash scripts/test-apis.sh:*)",
       "Bash(npx supabase:*)",
-      "Bash(supabase:*)"
+      "Bash(supabase:*)",
+      "PowerShell(git push *)",
+      "PowerShell(npm install *)",
+      "PowerShell(npm i *)",
+      "PowerShell(npm uninstall *)",
+      "PowerShell(bash scripts/test-apis.sh *)",
+      "PowerShell(npx supabase *)",
+      "PowerShell(supabase *)"
     ],
     "deny": [
       "Read(./.env)",
@@ -69,14 +76,23 @@
       "Bash(git clean:*)",
       "Bash(rm -rf:*)",
       "Bash(printenv:*)",
-      "Bash(env)"
+      "Bash(env)",
+      "PowerShell(git push --force *)",
+      "PowerShell(git push -f *)",
+      "PowerShell(git reset --hard *)",
+      "PowerShell(git clean *)",
+      "PowerShell(Remove-Item -Recurse *)",
+      "PowerShell(rm -r *)",
+      "PowerShell(Get-ChildItem Env:*)",
+      "PowerShell(dir env:*)",
+      "PowerShell(ls env:*)"
     ]
   },
   "enabledMcpjsonServers": ["playwright"],
   "hooks": {
     "PreToolUse": [
       {
-        "matcher": "Edit|Write|MultiEdit|NotebookEdit|Read|Bash",
+        "matcher": "Edit|Write|MultiEdit|NotebookEdit|Read|Bash|PowerShell",
         "hooks": [
           {
             "type": "command",

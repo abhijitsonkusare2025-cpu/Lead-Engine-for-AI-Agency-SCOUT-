@@ -2,7 +2,8 @@
 // PreToolUse hook. Blocks:
 //   - Edit / Write / MultiEdit / NotebookEdit on .env files or anything inside .git/
 //   - Read of .env files
-//   - Bash commands that touch .env files or the .git/ folder
+//   - Bash and PowerShell commands that touch .env files or the .git/ folder
+//     (forward- or backslash paths)
 // .env.example is allowed everywhere (it holds key names only).
 // Exit code 2 blocks the tool call and shows stderr to Claude.
 
@@ -36,10 +37,11 @@ function isInsideGitDir(filePath) {
 }
 
 // Finds ".env" or ".env.<suffix>" used as a file name in a shell command.
-// The char before must be a start, space, quote, slash, = < > | ; & ( or `
-// so "process.env.FOO" and "dotenv" do not match.
-function bashTouchesEnv(command) {
-  const re = /(^|[\s"'`=<>|;&(\/])(\.env(?:\.[A-Za-z0-9_.-]+)?)(?=$|[\s"'`;|&)<>])/g;
+// The char before must be a start, space, quote, slash or backslash, = < > | ; & ( , or `
+// so "process.env.FOO", "$env:FOO" and "dotenv" do not match. Backslash covers Windows
+// paths such as .\.env.local; comma covers PowerShell lists such as Get-Content a,.env.
+function shellTouchesEnv(command) {
+  const re = /(^|[\s"'`=<>|;&(,\/\\])(\.env(?:\.[A-Za-z0-9_.-]+)?)(?=$|[\s"'`;|&)<>,])/gi;
   let m;
   while ((m = re.exec(command)) !== null) {
     if (!ALLOWED_ENV_FILES.has(m[2].toLowerCase())) return m[2];
@@ -47,8 +49,8 @@ function bashTouchesEnv(command) {
   return null;
 }
 
-function bashTouchesGitDir(command) {
-  return /(^|[\s"'`=<>|;&(\/])\.git(?=$|[\/\s"'`;|&)<>])/.test(command);
+function shellTouchesGitDir(command) {
+  return /(^|[\s"'`=<>|;&(,\/\\])\.git(?=$|[\/\\\s"'`;|&)<>,])/i.test(command);
 }
 
 const raw = await readStdin();
@@ -62,13 +64,15 @@ try {
 const tool = input.tool_name ?? "";
 const ti = input.tool_input ?? {};
 
-if (tool === "Bash") {
+// Bash (Git Bash on Windows) and PowerShell (Claude Code's Windows shell tool) both pass
+// the command line in tool_input.command.
+if (tool === "Bash" || tool === "PowerShell") {
   const command = String(ti.command ?? "");
-  const envHit = bashTouchesEnv(command);
+  const envHit = shellTouchesEnv(command);
   if (envHit) {
     block(`this command uses "${envHit}". Real env files hold secrets and must not be read or changed. Use .env.example for key names.`);
   }
-  if (bashTouchesGitDir(command)) {
+  if (shellTouchesGitDir(command)) {
     block("this command touches the .git folder directly. Use git commands instead.");
   }
   process.exit(0);
